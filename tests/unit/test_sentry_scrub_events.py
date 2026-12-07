@@ -1107,7 +1107,7 @@ class TestSentryProcessorBeforeSendChain:
                     "ip_address": "203.0.113.10",
                 },
                 "contexts": {
-                    "auth": {
+                    "account": {
                         "token": "secret-token",
                         "role": "admin",
                     }
@@ -1123,8 +1123,8 @@ class TestSentryProcessorBeforeSendChain:
         assert user["id"] == "42"
         assert user["email"] == "[REDACTED]"
         assert user["ip_address"] == "[REDACTED]"
-        assert contexts["auth"]["token"] == "[REDACTED]"  # noqa: S105
-        assert contexts["auth"]["role"] == "admin"
+        assert contexts["account"]["token"] == "[REDACTED]"  # noqa: S105
+        assert contexts["account"]["role"] == "admin"
 
 
 def test_before_send_logger_error_receives_event_id() -> None:

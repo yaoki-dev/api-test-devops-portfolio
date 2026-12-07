@@ -5,7 +5,7 @@ structlogと連携し、ERROR以上のログをSentryに送信。
 
 依存関係:
     - config/settings.py: SentryConfig（DSN、有効化フラグ等）
-    - sentry-sdk[httpx] >= 2.61.0: before_send / new_scope APIを使用
+    - sentry-sdk[httpx] >= 3.0.1: before_send / before_send_span / data_collection APIを使用
 
 初期化タイミング:
     アプリケーション起動時、ログ設定後に一度だけ呼び出し。
@@ -22,39 +22,57 @@ structlogと連携し、ERROR以上のログをSentryに送信。
     初期化失敗時は warning ログを常時出力する（本番監視対応）。
 
 セキュリティ:
-    - before_sendフックで機密データを自動除外（46種類のキーパターン）
+    - before_send / before_send_span フックで機密データを自動除外（58種類のキーパターン）
     - DSNはSecretStrで管理（config/settings.py）
     - enabled=Falseで完全無効化可能
 
-自前スクラブと SDK EventScrubber の役割分担:
-    両者は重複ではなく補完関係にあり、SDK 側の既定 EventScrubber は
-    有効なまま残す。自前の SENSITIVE_KEYS 46件と SDK の実効 denylist
-    36件はリテラルとして12件しか重ならない。SDK にしか無い24件のうち
-    11件は自前のパターン照合が拾うが、残る13件（auth, credentials,
-    csrf, sessionid, phpsessid, remote_addr, x_real_ip 等）は素通りする。
-    併用でカバーするキーは和集合70件（46 + 36 - 重複12）になる。
-
-    EventScrubber(denylist=...) を明示指定してはならない。SDK は
-    denylist 引数を DEFAULT_DENYLIST の置換として扱うため、自前キーを
-    渡すと SDK 側21件が失われ、うち10件（auth, credentials, csrf,
-    sessionid 等）は自前でも拾えず無防備になる。send_default_pii=False
-    のとき DEFAULT_PII_DENYLIST の4件だけは置換後も追記される。
+sentry-sdk 3.x で失われた既定保護の埋め合わせ:
+    - 2.x の既定 EventScrubber は削除された。自前の SENSITIVE_KEYS で拾えず
+      EventScrubber だけが拾っていた13件（auth, credentials, csrf, sessionid,
+      remote_addr, x_real_ip 等）は SENSITIVE_KEYS へ取り込み済み。
+    - send_default_pii は data_collection に置き換わり、既定は収集側へ倒れた。
+      send_default_pii=False のときは旧既定相当の _DATA_COLLECTION_WITHOUT_PII を渡す。
+    - attach_stacktrace の既定が True になった。True だと logger 経由の
+      capture_message に frame 変数とソース行が付き、_before_send が拾わない経路で
+      値が送られるため、2.x と同じ False を明示する。
 """
 
 from __future__ import annotations
 
 import sys
 import threading
+from typing import TYPE_CHECKING
 
 from config.settings import get_settings
 from utils.logger import get_logger
-from utils.sentry_scrub_events import _before_send
+from utils.sentry_scrub_events import _before_send, _before_send_span
+
+if TYPE_CHECKING:
+    from sentry_sdk.types import DataCollectionUserOptions
 
 _logger = get_logger(__name__)
 
 # 遅延初期化フラグ
 _sentry_initialized: bool = False
 _sentry_init_lock = threading.Lock()
+
+# sentry-sdk 3.x 移行ガイドが示す send_default_pii=False 相当の data_collection。
+# stack_frame_variables の denylist は、2.x の EventScrubber が frame 変数に掛けていた
+# キー名ベースの伏字化を SDK 側で維持する。
+_PII_HEADER_DENY_TERMS: list[str] = ["forwarded", "-ip", "remote-", "via", "-user"]
+_DATA_COLLECTION_WITHOUT_PII: DataCollectionUserOptions = {
+    "user_info": False,
+    "http_bodies": [],
+    "graphql": {"document": False, "variables": False},
+    "gen_ai": {"inputs": False, "outputs": False},
+    "mcp": {"inputs": False, "outputs": False},
+    "database_query_data": False,
+    "queues": False,
+    "http_headers": {"request": {"mode": "denylist", "terms": _PII_HEADER_DENY_TERMS}},
+    "cookies": {"mode": "denylist", "terms": _PII_HEADER_DENY_TERMS},
+    "url_query_params": {"mode": "denylist", "terms": _PII_HEADER_DENY_TERMS},
+    "stack_frame_variables": {"mode": "denylist"},
+}
 
 
 def init_sentry() -> bool:
@@ -106,19 +124,27 @@ def _init_sentry_unlocked() -> bool:  # noqa: C901
 
     try:
         import sentry_sdk
+        from sentry_sdk.integrations.argv import ArgvIntegration
 
         sentry_sdk.init(
             dsn=dsn,
             environment=environment,
             traces_sample_rate=sentry_config.traces_sample_rate,
-            profiles_sample_rate=sentry_config.profiles_sample_rate,
-            send_default_pii=sentry_config.send_default_pii,
+            # 3.x は transaction プロファイリングを廃止し continuous profiling のみ。
+            # "trace" はサンプリングされた span の間だけ自動で計測し、旧挙動に最も近い
+            profile_session_sample_rate=sentry_config.profiles_sample_rate,
+            profile_lifecycle="trace",
+            data_collection=(
+                {} if sentry_config.send_default_pii else _DATA_COLLECTION_WITHOUT_PII
+            ),
+            attach_stacktrace=False,
+            # ArgvIntegration は sys.argv を extra へ付ける。引数の値はキー名で判定できず
+            # _before_send を素通りするため、発生源で止める
+            disabled_integrations=[ArgvIntegration()],
             before_send=_before_send,
-            # transaction イベントは before_send を通らない（SDK仕様）。同一 scrub 経路へ
-            # 配線し、span data / WSGI-ASGI 由来の request を PII スクラブする
-            # per-event scrub コストは traces_sample_rate（既定 0.1 = 低サンプリング）で
-            # 上限が画定されるため、現設定では累積負荷は許容範囲
-            before_send_transaction=_before_send,
+            # span は before_send を通らない（3.x は span を個別送信する）。
+            # per-span scrub コストは traces_sample_rate（既定 0.1）で上限が画定される
+            before_send_span=_before_send_span,
         )
 
         _sentry_initialized = True

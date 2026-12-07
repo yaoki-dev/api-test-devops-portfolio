@@ -11,6 +11,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **依存関係**: `sentry-sdk[httpx]` を 2.68.1 から 3.0.2 へ更新し、3.x の API へ移行。
+  - **背景**: 3.0 で `init()` から `profiles_sample_rate` / `send_default_pii` /
+    `before_send_transaction` が削除され、引数名を置き換えるだけでは既定値の変更により
+    PII 送信が増える（`attach_stacktrace` 既定 True、`data_collection` 既定は収集側、
+    既定 EventScrubber 削除）。
+  - **対応**: `SENTRY__SEND_DEFAULT_PII=false` を旧既定相当の `data_collection` へ、
+    `SENTRY__PROFILES_SAMPLE_RATE` を `profile_session_sample_rate`
+    （`profile_lifecycle="trace"`）へ写像し、`attach_stacktrace=False` を明示。
+    span 名と attributes を scrub する `before_send_span` を追加（SDK が付ける
+    `process.command_args` は伏字、失敗時は fail-closed）。エラーイベントへ `sys.argv` を
+    付ける `ArgvIntegration` は無効化。
+    EventScrubber だけが拾っていた 13 キー（`auth` / `csrf` / `sessionid` /
+    `remote_addr` 等）を `SENSITIVE_KEYS` へ取り込み（46 → 58）。環境変数名は変更なし。
+
 - **テスト構成**: Smoke テストを「デプロイ後の最小生存確認」へ純化
   (Issue #81 / #82 / #83)。
   - **背景**: `tests/test_smoke.py` の 3 テスト中 2 件が smoke の責務
