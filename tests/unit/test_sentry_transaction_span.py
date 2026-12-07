@@ -1,7 +1,7 @@
 """transaction / span スクラブのテスト
 
-before_send_transaction 経路のイベント整形と span 単位のスクラブ
-（_scrub_span_item）をカバー。
+transaction 形式イベントの spans 配列、span 単位のスクラブ（_scrub_span_item）、
+sentry-sdk 3.x の個別送信 span を扱う before_send_span（_before_send_span）をカバー。
 """
 
 from __future__ import annotations
@@ -9,22 +9,20 @@ from __future__ import annotations
 from typing import Any, cast
 
 import pytest
-from sentry_sdk.types import Event
+from sentry_sdk.types import Event, SpanJSON
 
 import utils.sentry_scrub_events as sentry_events
-from utils.sentry_scrub_events import _before_send
+from utils.sentry_scrub_events import _before_send, _before_send_span
 from utils.sentry_scrub_values import MAX_SCRUB_DEPTH
 
 pytestmark = pytest.mark.unit
 
 
 class TestBeforeSendTransaction:
-    """transaction イベント（before_send_transaction 経路）の scrub テスト
+    """transaction 形式イベント（top-level `spans` を持つ）の _before_send scrub テスト
 
-    transaction は error と異なり top-level `spans` (list[dict]) を持つ
-    (Sentry transaction payload spec)。`before_send_transaction=_before_send`
-    配線により error と同一 scrub 経路を通り、span 内の機密キーが REDACT される
-    ことを検証する。
+    sentry-sdk 3.x は transaction を生成しないが、_before_send は spans 付きイベントも
+    素通しさせない防御を持つ。span 内の機密キーが REDACT されることを検証する。
     """
 
     def _call_before_send(self, event: Event) -> dict[str, Any]:
@@ -116,7 +114,7 @@ class TestBeforeSendTransaction:
 
         `tags` は base Event の top-level 属性であり transaction にも継承されるため
         (Sentry event payload spec)、`_has_internal_tag` が transaction-shaped event
-        でも発火し、before_send_transaction 経由の無限再帰を遮断する。
+        でも発火し、内部通知イベント経由の無限再帰を遮断する。
         """
         event = cast(
             Event,
@@ -143,13 +141,7 @@ class TestBeforeSendTransaction:
         assert result_dict["request"]["headers"]["Cookie"] == "[REDACTED]"
 
     def test_transaction_request_field_scrubbed_via_transaction_path(self) -> None:
-        """transaction の top-level `request` も before_send_transaction 経路で scrub される。
-
-        WSGI/ASGI 統合では transaction イベントにも `request` (headers/query_string/url)
-        が付与される (Sentry公式)。span data より auth header 等の実 PII を含みやすいため、
-        新規配線した before_send_transaction=_before_send 経路で request 既存 scrub ロジック
-        (L745-770) が transaction-shaped event でも発火することを経験的に検証する。
-        """
+        """transaction 形式イベントの top-level `request` も _before_send で scrub される。"""
         event = cast(
             Event,
             {
@@ -296,3 +288,74 @@ class TestScrubSpanItem:
         assert "foo@example.com" not in result_description
         assert "[REDACTED]" in result_description
         assert "/profile" in result_description
+
+
+class TestBeforeSendSpan:
+    def test_span_name_and_sensitive_attributes_are_scrubbed(self) -> None:
+        span = cast(
+            SpanJSON,
+            {
+                "trace_id": "t",
+                "span_id": "s",
+                "name": "GET /users/42?token=leak-name",
+                "status": "ok",
+                "is_segment": False,
+                "start_timestamp": 1.0,
+                "attributes": {
+                    "auth_token": "leak-attr",
+                    "http.response.status_code": 200,
+                    "db.system": "sqlite",
+                    "sentry.segment.name": "GET /orders?token=leak-segment",
+                    "process.command_args": ["python", "--token", "leak-argv"],
+                },
+            },
+        )
+
+        result = cast(dict[str, Any], _before_send_span(span, {}))
+
+        assert "leak-name" not in result["name"]
+        assert "/42" not in result["name"]
+        assert result["name"].startswith("GET ")
+        assert result["attributes"]["auth_token"] == "[REDACTED]"  # noqa: S105
+        assert result["attributes"]["http.response.status_code"] == 200
+        assert result["attributes"]["db.system"] == "sqlite"
+        assert "leak-segment" not in result["attributes"]["sentry.segment.name"]
+        assert result["attributes"]["process.command_args"] == "[REDACTED]"
+        assert result["span_id"] == "s"
+
+    def test_scrub_failure_strips_name_and_attributes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """SDK は before_send_span の例外時に未スクラブの span を送るため、例外を外へ出さない。"""
+
+        def _boom(_text: str) -> str:
+            raise ValueError("boom")
+
+        monkeypatch.setattr(sentry_events, "_scrub_http_descriptor", _boom)
+        span = cast(
+            SpanJSON,
+            {"name": "GET /x?token=leak", "attributes": {"password": "leak"}},  # noqa: S106
+        )
+
+        result = cast(dict[str, Any], _before_send_span(span, {}))
+
+        assert result == {"name": "[REDACTED]", "attributes": {}}
+
+    def test_logging_failure_during_scrub_failure_still_returns_redacted_span(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """ログが MemoryError を再送出しても、フックの外へ出すと未スクラブで送られる。"""
+
+        def _boom(_text: str) -> str:
+            raise ValueError("boom")
+
+        def _log_oom(*_args: object, **_kwargs: object) -> None:
+            raise MemoryError
+
+        monkeypatch.setattr(sentry_events, "_scrub_http_descriptor", _boom)
+        monkeypatch.setattr(sentry_events, "_safe_log_warning", _log_oom)
+        span = cast(SpanJSON, {"name": "GET /x?token=leak", "attributes": {}})
+
+        result = cast(dict[str, Any], _before_send_span(span, {}))
+
+        assert result == {"name": "[REDACTED]", "attributes": {}}
