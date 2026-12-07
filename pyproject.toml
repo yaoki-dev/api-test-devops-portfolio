@@ -29,7 +29,7 @@ dependencies = [
     "structlog>=26.1.0",            # 構造化ログ
     "pydantic[email]>=2.13.4",      # データバリデーション
     "pydantic-settings>=2.15.0",     # 設定管理
-    "sentry-sdk[httpx]>=2.68.0,<3.0.0", # エラー監視（httpx統合）
+    "sentry-sdk[httpx]>=3.0.1,<4.0.0", # エラー監視（httpx統合）
 ]
 
 [project.urls]
@@ -53,7 +53,7 @@ dev = [
     "pyyaml>=6.0",              # repo_contract テストのワークフローYAMLパース
     # 品質管理
     "ruff>=0.16.3,<0.18",       # pre-commit hook: v0.16.1（.pre-commit-config.yaml参照）
-    "zizmor==1.32.0",
+    "zizmor==1.33.1",
     "mypy>=2.3.0,<3.0.0",
     "bandit>=1.8.6",
     # 開発サポート

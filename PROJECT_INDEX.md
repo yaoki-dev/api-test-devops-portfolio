@@ -174,7 +174,7 @@ uv run pytest -m "not slow"      # 高速テストのみ
 - **structlog** (>=26.1.0): 構造化ログ
 - **pydantic** (>=2.0.0): データバリデーション
 - **pydantic-settings** (>=2.0.0): 型安全な設定管理
-- **sentry-sdk[httpx]** (>=2.61.1,<3.0.0): エラー監視（httpx統合）
+- **sentry-sdk[httpx]** (>=3.0.1,<4.0.0): エラー監視（httpx統合）
 
 ### Development
 - **pytest** (>=9.0.3): テストフレームワーク
