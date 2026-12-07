@@ -205,11 +205,10 @@ def _scrub_exception_value_item(value_item: Any) -> Any:
 
 
 if TYPE_CHECKING:
-    from sentry_sdk.types import Event, Hint
+    from sentry_sdk.types import Event, Hint, SpanJSON
 
 
-# before_send / before_send_transaction でスクラブ対象とするイベントフィールド
-# （PII漏洩防止の対象集合）。error / transaction 双方が同一 _before_send を通る。
+# before_send でスクラブ対象とするイベントフィールド（PII漏洩防止の対象集合）。
 _SCRUBBED_EVENT_FIELDS: frozenset[str] = frozenset(
     {
         "extra",
@@ -217,9 +216,9 @@ _SCRUBBED_EVENT_FIELDS: frozenset[str] = frozenset(
         "contexts",
         "tags",
         "breadcrumbs",
-        # transaction イベント固有の子span配列（spans[*].data/description/tags）を
-        # スクラブする。before_send_transaction 経路でのみ実在し、error イベントには
-        # 当該キーが無いため _scrub_sentry_field の `if field in event_dict` で安全スキップ。
+        # transaction 形式イベントの子span配列（spans[*].data/description/tags）。
+        # sentry-sdk 3.x は transaction を生成せず span は _before_send_span が扱うが、
+        # spans 付きイベントが届いた場合に素通しさせない防御として残す。
         "spans",
         # values[*].value は _is_sensitive_key の結果に関わらず
         # 無条件 [REDACTED] 置換（PII漏洩防止のため）
@@ -1002,3 +1001,48 @@ def _before_send(event: Event, hint: Hint) -> Event | None:  # noqa: ARG001
         return None
 
     return event
+
+
+def _before_send_span(span: SpanJSON, hint: Hint) -> SpanJSON:  # noqa: ARG001
+    """span 送信前フック（span 名と attributes から機密データを除外する）。
+
+    sentry-sdk 3.x は transaction イベントを廃止し span を個別に送るため、
+    span は ``_before_send`` を通らない。HTTP span 名（``GET /users?token=...``）と
+    attributes が PII を運ぶ経路は transaction 時代と同じなので、同一の scrub を当てる。
+
+    SDK は本フックが例外を投げると元の（未スクラブの）span を送り、None を返しても
+    span を破棄しない。失敗時は名前と attributes を捨てた span を返して fail-closed にする。
+    """
+    try:
+        scrubbed: dict[str, Any] = dict(span)
+        name = scrubbed.get("name")
+        if isinstance(name, str):
+            scrubbed["name"] = _scrub_http_descriptor(name)
+        attributes = scrubbed.get("attributes")
+        if isinstance(attributes, dict):
+            scrubbed_attributes = _scrub_sensitive_data(attributes)
+            if not isinstance(scrubbed_attributes, dict):
+                raise TypeError("span attributes could not be scrubbed")  # noqa: TRY301
+            # SDK は span 終了時に segment（root span）の名前をこの属性へ複製する。
+            # 子 span は root より先に送られるため、root 側の name scrub では塞がらない
+            segment_name = scrubbed_attributes.get("sentry.segment.name")
+            if isinstance(segment_name, str):
+                scrubbed_attributes["sentry.segment.name"] = _scrub_http_descriptor(segment_name)
+            # SDK は segment span に sys.argv を無条件で付ける。引数の値はキー名で判定できない
+            if "process.command_args" in scrubbed_attributes:
+                scrubbed_attributes["process.command_args"] = "[REDACTED]"
+            scrubbed["attributes"] = scrubbed_attributes
+        return cast("SpanJSON", scrubbed)
+    except Exception as exc:  # noqa: BLE001
+        # _safe_log_warning は MemoryError / RecursionError を再送出する。ここで外へ出すと
+        # SDK が未スクラブの span を送るため、ログ失敗は握り潰して伏字の span を必ず返す
+        try:
+            _safe_log_warning(
+                "sentry_before_send_span_scrub_failed",
+                error_type=type(exc).__qualname__,
+                error_module=type(exc).__module__,
+            )
+        except Exception:  # noqa: BLE001, S110
+            pass
+        # SDK は返り値の name と attributes だけを span へ書き戻す
+        return cast("SpanJSON", {"name": "[REDACTED]", "attributes": {}})

@@ -28,7 +28,7 @@ SENTRY__ENABLED=true
 SENTRY__DSN=<your-dsn>
 ```
 
-主な設定項目は `SENTRY__ENVIRONMENT`、`SENTRY__TRACES_SAMPLE_RATE`、`SENTRY__PROFILES_SAMPLE_RATE`、`SENTRY__SEND_DEFAULT_PII` です。PII送信は既定で無効です。
+主な設定項目は `SENTRY__ENVIRONMENT`、`SENTRY__TRACES_SAMPLE_RATE`、`SENTRY__PROFILES_SAMPLE_RATE`、`SENTRY__SEND_DEFAULT_PII` です。PII送信は既定で無効です。sentry-sdk 3.xでは、`SENTRY__PROFILES_SAMPLE_RATE`をcontinuous profilingの`profile_session_sample_rate`（`profile_lifecycle="trace"`）へ、`SENTRY__SEND_DEFAULT_PII=false`を旧既定相当の`data_collection`へ写像します。
 
 Dockerで有効化する場合は、対象サービスへ `SENTRY__DSN` を明示的に渡します。ホスト環境のDSNが自動的にコンテナへ継承される前提にはしません。
 
@@ -58,7 +58,7 @@ Sentryを有効化している場合、structlogのログはERROR以上（`error
 
 ## 機密データ保護
 
-46種の機密キーパターンを基準に、イベント・例外・タグ・URLなどを防御的にスクラブします。これは既知のキー名に対する保護であり、任意の個人情報が完全に検出されることを意味しません。新しい外部入力を追加する場合は、送信境界のテストとキー集合の見直しを行ってください。
+58種の機密キーパターンを基準に、イベント・例外・タグ・URLなどを防御的にスクラブします。これは既知のキー名に対する保護であり、任意の個人情報が完全に検出されることを意味しません。新しい外部入力を追加する場合は、送信境界のテストとキー集合の見直しを行ってください。
 
 自由文字列では `Authorization` / `Proxy-Authorization` のキーを大文字小文字非依存で認識し、Bearer・Basic・Digest等のschemeとcredentialを `[REDACTED]` へ置換します。加えて、機密キーの空白・全角区切り・添字記法、日本語ラベル、JWT、Luhn検証を通る一般的なカード番号、国際電話番号も検出します。ただし任意の個人情報を完全検出する分類器ではなく、ローカル電話番号や形状に合わないカード番号は対象外です。認証情報をログの自由文字列へ含めないことが第一の防御であり、この処理はその補完です。HTTPのtransaction名・span description・URL pathでは、数値segmentを `<digits>`、8-4-4-4-12形式のUUID segmentを `<uuid>` へ置換し、メールアドレスは既存どおり `[REDACTED]` とします。これらはHTTP pathの意味境界に限定した保護であり、任意の英数字識別子を完全検出する分類器ではありません。
 

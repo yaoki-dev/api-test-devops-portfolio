@@ -20,7 +20,7 @@ from pydantic import SecretStr
 
 import utils.sentry_init as sentry_module
 from utils.sentry_init import init_sentry, is_sentry_initialized, reset_sentry_state
-from utils.sentry_scrub_events import _before_send
+from utils.sentry_scrub_events import _before_send, _before_send_span
 
 pytestmark = pytest.mark.unit
 
@@ -73,16 +73,54 @@ class TestInitSentry:
         assert result is True
         mock_sdk_init.assert_called_once()
 
+    @pytest.mark.parametrize(
+        ("send_default_pii", "expected_data_collection"),
+        [
+            (
+                False,
+                # 実装の定数を参照せずリテラルで固定する。参照すると中身を緩めても通るため
+                {
+                    "user_info": False,
+                    "http_bodies": [],
+                    "graphql": {"document": False, "variables": False},
+                    "gen_ai": {"inputs": False, "outputs": False},
+                    "mcp": {"inputs": False, "outputs": False},
+                    "database_query_data": False,
+                    "queues": False,
+                    "http_headers": {
+                        "request": {
+                            "mode": "denylist",
+                            "terms": ["forwarded", "-ip", "remote-", "via", "-user"],
+                        }
+                    },
+                    "cookies": {
+                        "mode": "denylist",
+                        "terms": ["forwarded", "-ip", "remote-", "via", "-user"],
+                    },
+                    "url_query_params": {
+                        "mode": "denylist",
+                        "terms": ["forwarded", "-ip", "remote-", "via", "-user"],
+                    },
+                    "stack_frame_variables": {"mode": "denylist"},
+                },
+            ),
+            (True, {}),
+        ],
+    )
     @patch("utils.sentry_init.get_settings")
     @patch("sentry_sdk.init")
-    def test_init_wires_before_send_to_both_error_and_transaction(
-        self, mock_sdk_init: MagicMock, mock_settings: MagicMock
+    def test_init_wires_scrub_hooks_and_pii_safe_defaults(
+        self,
+        mock_sdk_init: MagicMock,
+        mock_settings: MagicMock,
+        send_default_pii: bool,
+        expected_data_collection: object,
     ) -> None:
-        """error / transaction 双方の scrub フックが _before_send に配線される。
+        """error と span の scrub フック、および PII を送らない SDK 既定値を配線する。
 
-        before_send_transaction を省略すると transaction イベントの span / request が
-        custom scrub をバイパスする。本テストは将来の refactor で
-        配線が外れた場合のサイレント退行を検出する sentinel。
+        span は before_send を通らないため before_send_span が外れると span 名と
+        attributes が scrub をバイパスする。attach_stacktrace / data_collection は
+        sentry-sdk 3.x で既定が収集側へ倒れたため、明示が外れると PII 送信が増える。
         """
         mock_settings.return_value.sentry.enabled = True
         mock_settings.return_value.sentry.dsn = SecretStr(
@@ -90,15 +128,22 @@ class TestInitSentry:
         )
         mock_settings.return_value.sentry.environment = "testing"
         mock_settings.return_value.sentry.traces_sample_rate = 0.1
-        mock_settings.return_value.sentry.profiles_sample_rate = 0.1
-        mock_settings.return_value.sentry.send_default_pii = False
+        mock_settings.return_value.sentry.profiles_sample_rate = 0.2
+        mock_settings.return_value.sentry.send_default_pii = send_default_pii
         mock_settings.return_value.environment.value = "testing"
 
         assert init_sentry() is True
 
         call_kwargs = mock_sdk_init.call_args.kwargs
         assert call_kwargs["before_send"] is _before_send
-        assert call_kwargs["before_send_transaction"] is _before_send
+        assert call_kwargs["before_send_span"] is _before_send_span
+        assert call_kwargs["attach_stacktrace"] is False
+        assert [type(i).__name__ for i in call_kwargs["disabled_integrations"]] == [
+            "ArgvIntegration"
+        ]
+        assert call_kwargs["data_collection"] == expected_data_collection
+        assert call_kwargs["profile_session_sample_rate"] == 0.2
+        assert call_kwargs["profile_lifecycle"] == "trace"
 
     @patch("utils.sentry_init.get_settings")
     @patch("sentry_sdk.init")
