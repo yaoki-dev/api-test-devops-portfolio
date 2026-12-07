@@ -24,14 +24,14 @@ class TestSensitiveKeysCompleteness:
         assert isinstance(SENSITIVE_KEYS, frozenset)
 
     def test_sensitive_keys_count(self) -> None:
-        """機密キーが46個定義されていることを検証するセンチネルテスト
+        """機密キーが58個定義されていることを検証するセンチネルテスト
 
         Note:
         件数のハードコードは意図的であり、SENSITIVE_KEYS への意図しない
         キーの追加・削除を検知するセンチネルとして機能する。
         キーを追加・削除する場合は、このテストの件数も更新する。
         """
-        assert len(SENSITIVE_KEYS) == 46  # SENSITIVE_KEYS 変更時はここの数値も更新
+        assert len(SENSITIVE_KEYS) == 58  # SENSITIVE_KEYS 変更時はここの数値も更新
 
     @pytest.mark.parametrize(
         "key",
@@ -398,6 +398,29 @@ class TestIsSensitiveKeyPatternContract:
 
     def test_is_sensitive_key_access_token_matched(self) -> None:
         assert _is_sensitive_key("access_token") is True
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "auth",
+            "credentials",
+            "csrf",
+            "_csrf",
+            "_xsrf",
+            "XSRF-TOKEN",
+            "sessionid",
+            "PHPSESSID",
+            "connect.sid",
+            "mysql_pwd",
+            "symfony",
+            "remote_addr",
+            "X-Real-IP",
+            "X-Forwarded-For",
+        ],
+    )
+    def test_keys_formerly_covered_only_by_sdk_event_scrubber_are_matched(self, key: str) -> None:
+        """sentry-sdk 3.x で EventScrubber が消えたため、2.x でそれだけが拾っていたキーを拾う。"""
+        assert _is_sensitive_key(key) is True
 
     @pytest.mark.parametrize("key", ["authtoken", "usertoken", "userpassword"])
     def test_is_sensitive_key_registered_compound_variants_matched(self, key: str) -> None:
