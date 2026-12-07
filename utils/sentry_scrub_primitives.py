@@ -70,6 +70,22 @@ SENSITIVE_KEYS: frozenset[str] = frozenset(
         "csrf_token",
         "x-refresh-token",
         "x-access-token",
+        # sentry-sdk 2.x の既定 EventScrubber（DEFAULT_DENYLIST + DEFAULT_PII_DENYLIST）が
+        # 拾い、上記キーでは拾えなかった13件。3.x で EventScrubber が削除され、
+        # extra / user / contexts のスクラブは本集合だけが担うため取り込む。
+        # "csrf" / "xsrf" は単語境界照合で "_csrf" / "_xsrf" も拾う。
+        "auth",
+        "credentials",
+        "csrf",
+        "xsrf",
+        "sessionid",
+        "phpsessid",
+        "connect.sid",
+        "mysql_pwd",
+        "symfony",
+        "remote_addr",
+        "x_real_ip",
+        "x_forwarded_for",
     },
 )
 
@@ -85,7 +101,7 @@ SENSITIVE_KEYS: frozenset[str] = frozenset(
 # 既知の false negative: ssnumber / cvvcode / foopassword 等の複合語は suffix が [a-z] のため
 # suffix lookahead で非一致。頻出バリアントは SENSITIVE_KEYS に明示追加済み (#4)。
 _NORMALIZED_SENSITIVE_KEYS: frozenset[str] = frozenset(
-    sensitive.replace("-", "_") for sensitive in SENSITIVE_KEYS
+    sensitive.replace("-", "_").replace(".", "_") for sensitive in SENSITIVE_KEYS
 )
 # プレフィックス境界 `(?:^|[_\d])` はハイフンを含まないが、入力キーは _is_sensitive_key の
 # ステップ4 (`key_norm.lower().replace("-", "_")`) でハイフンがアンダースコアへ正規化済みのため、

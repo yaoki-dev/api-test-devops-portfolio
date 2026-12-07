@@ -132,6 +132,20 @@ def test_logger_error_forwards_to_sentry_with_pii_scrubbed(
     )
 
 
+def test_command_line_arguments_are_not_sent_with_error_events(
+    captured_events: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """引数の値はキー名で伏字にできないため、SDK の argv 収集自体が止まっていることを確かめる。"""
+    monkeypatch.setattr("sys.argv", ["app.py", "--token", "argv-secret-value"])
+
+    get_logger(__name__).error("integration_test_argv")
+    sentry_sdk.flush()
+
+    assert len(captured_events) >= 1
+    assert "argv-secret-value" not in json.dumps(captured_events, default=str)
+
+
 def test_logger_warning_does_not_forward_to_sentry(
     captured_events: list[dict[str, Any]],
 ) -> None:
